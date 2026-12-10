@@ -1,0 +1,49 @@
+{
+    "name": "artaskynet/files",
+    "description": "Upload files to ARTA SKYnet Files from a Laravel backend and attach them to any Eloquent model.",
+    "version": "0.1.0",
+    "keywords": [
+        "files",
+        "upload",
+        "laravel",
+        "artaskynet"
+    ],
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Artaskynet\\Files\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Artaskynet\\Files\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "authors": [
+        {
+            "name": "Sergey Serov",
+            "email": "sergomorello@yandex.ru"
+        }
+    ],
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Artaskynet\\Files\\ArtaFilesServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable",
+    "require": {
+        "php": "^8.1",
+        "guzzlehttp/guzzle": "^7.5",
+        "laravel/framework": "^10.0|^11.0|^12.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^9.0|^10.0",
+        "phpunit/phpunit": "^10.5|^11.0"
+    }
+}
