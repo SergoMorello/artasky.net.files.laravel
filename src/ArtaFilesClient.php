@@ -3,9 +3,13 @@
 namespace Artaskynet\Files;
 
 use Artaskynet\Files\Exceptions\ArtaFilesException;
+use Closure;
+use GuzzleHttp\Exception\ConnectException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 
 /**
  * Запросы сервера сайта к API ARTA SKYnet Files с сервисным ключом.
@@ -13,7 +17,13 @@ use Illuminate\Support\Facades\Http;
 class ArtaFilesClient
 {
 	/**
-	 * Загружает файл с диска и возвращает File из Files (id, name, mime_type, size).
+	 * Ошибки cURL, при которых запрос до сервера не дошёл: не разрешилось имя, не удалось соединиться,
+	 * не прошло TLS-рукопожатие.
+	 */
+	private const NOT_SENT_ERRORS = [6, 7, 35];
+
+	/**
+	 * Загружает файл с диска и возвращает File из Files с его метаданными.
 	 * Файл без ссылки Files удаляет через сутки: после загрузки создайте ссылку через createLink().
 	 */
 	public function upload(string $path, string $name, ?string $mimeType = null): array
@@ -37,7 +47,7 @@ class ArtaFilesClient
 
 	/**
 	 * Создаёт ссылку (LinkFile) на загруженные файлы: Files удаляет файлы без ссылки через сутки
-	 * и отдаёт файл только через активную ссылку. Сайт ссылку не хранит.
+	 * и отдаёт файл только через активную ссылку. Возвращает LinkFile из Files.
 	 */
 	public function createLink(array $fileIds, string $name, int $access): array
 	{
@@ -64,18 +74,22 @@ class ArtaFilesClient
 
 	private function uploadMultipart(string $path, string $name, ?string $mimeType): array
 	{
-		$stream = fopen($path, 'rb');
+		// Повтор после обрыва в худшем случае оставит в Files файл без ссылки: Files удалит его через сутки.
+		// Каждая попытка открывает файл заново: прочитанный наполовину поток отправил бы обрезанный файл.
+		$response = $this->send(function () use ($path, $name, $mimeType) {
+			$stream = fopen($path, 'rb') ?: throw new ArtaFilesException('file_not_readable');
 
-		try {
-			$response = $this->request()
-				->withHeaders($this->fileHeaders($name, $mimeType))
-				->attach('file', $stream, $name)
-				->post('/api/v1/upload');
-		} finally {
-			if (is_resource($stream)) {
-				fclose($stream);
+			try {
+				return $this->request()
+					->withHeaders($this->fileHeaders($name, $mimeType))
+					->attach('file', $stream, $name)
+					->post('/api/v1/upload');
+			} finally {
+				if (is_resource($stream)) {
+					fclose($stream);
+				}
 			}
-		}
+		}, fn () => true);
 
 		return $this->json($response);
 	}
@@ -91,7 +105,8 @@ class ArtaFilesClient
 			for ($index = 0; $index < $total; $index++) {
 				$chunk = fread($stream, $chunkSize);
 
-				if ($chunk === false) {
+				// Пустой чанк — файл укоротился во время загрузки.
+				if ($chunk === false || $chunk === '') {
 					throw new ArtaFilesException('file_read_failed');
 				}
 
@@ -104,12 +119,15 @@ class ArtaFilesClient
 					$headers['X-File-Id'] = $remoteId;
 				}
 
-				$result = $this->json(
-					$this->request()
+				// Files дописывает чанк в конец временного файла, поэтому чанк после первого повторяется,
+				// только если запрос до сервера не дошёл. Первый чанк всегда начинает новую загрузку.
+				$result = $this->json($this->send(
+					fn () => $this->request()
 						->withHeaders($headers)
 						->withBody($chunk, 'application/octet-stream')
-						->post('/api/v1/upload')
-				);
+						->post('/api/v1/upload'),
+					fn (ConnectionException $e) => $index === 0 || $this->notSent($e),
+				));
 
 				if ($index === $total - 1) {
 					return $result;
@@ -124,6 +142,45 @@ class ArtaFilesClient
 		}
 
 		throw new ArtaFilesException('invalid_upload_response');
+	}
+
+	/**
+	 * Отправляет запрос и повторяет его при сетевой ошибке, если $retryable её разрешает.
+	 * Ответы с ошибкой HTTP не повторяются: их разбирает json().
+	 *
+	 * @param  Closure(): Response  $request
+	 * @param  Closure(ConnectionException): bool  $retryable
+	 */
+	private function send(Closure $request, Closure $retryable): Response
+	{
+		$delays = array_values((array) config('artafiles.retry_delays', [1000, 3000]));
+
+		for ($attempt = 0; ; $attempt++) {
+			try {
+				return $request();
+			} catch (ConnectionException $e) {
+				if (! array_key_exists($attempt, $delays) || ! $retryable($e)) {
+					throw $e;
+				}
+
+				Sleep::usleep((int) $delays[$attempt] * 1000);
+			}
+		}
+	}
+
+	private function notSent(ConnectionException $e): bool
+	{
+		$previous = $e->getPrevious();
+
+		if (! $previous instanceof ConnectException) {
+			return false;
+		}
+
+		$errno = (int) ($previous->getHandlerContext()['errno'] ?? 0);
+
+		// 28 — таймаут: безопасен, только если истекло время соединения, а не ответа.
+		return in_array($errno, self::NOT_SENT_ERRORS, true)
+			|| ($errno === 28 && preg_match('/(Connection|Resolving) timed out/i', $previous->getMessage()) === 1);
 	}
 
 	private function fileHeaders(string $name, ?string $mimeType): array
@@ -156,9 +213,16 @@ class ArtaFilesClient
 
 	private function request(): PendingRequest
 	{
+		$key = config('artafiles.service_key');
+
+		if (! is_string($key) || $key === '') {
+			throw new ArtaFilesException('service_key_missing');
+		}
+
 		return Http::baseUrl($this->baseUrl())
-			->withToken((string) config('artafiles.service_key'))
+			->withToken($key)
 			->acceptJson()
+			->connectTimeout((int) config('artafiles.connect_timeout', 10))
 			->timeout((int) config('artafiles.timeout', 120));
 	}
 }

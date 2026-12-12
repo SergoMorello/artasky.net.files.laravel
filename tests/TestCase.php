@@ -5,6 +5,7 @@ namespace Artaskynet\Files\Tests;
 use Artaskynet\Files\ArtaFilesServiceProvider;
 use Artaskynet\Files\HasArtaFiles;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -25,7 +26,7 @@ abstract class TestCase extends Orchestra
 		$app['config']->set('database.default', 'testing');
 		$app['config']->set('artafiles.url', 'https://files.test');
 		$app['config']->set('artafiles.service_key', 'sk_test');
-		$app['config']->set('artafiles.routes.middleware', ['api', 'auth']);
+		$app['config']->set('artafiles.routes.middleware', ['api', 'auth', 'throttle:artafiles']);
 		$app['config']->set('auth.providers.users.model', TestUser::class);
 	}
 
@@ -61,9 +62,21 @@ abstract class TestCase extends Orchestra
 	{
 		Http::fake([
 			'files.test/api/v1/upload' => fn () => Http::response([
-				'id' => (string) Str::uuid(), 'name' => $name, 'mime_type' => $mimeType, 'size' => 5, 'link_id' => null,
+				'id' => (string) Str::uuid(),
+				'name' => $name,
+				'mime_type' => $mimeType,
+				'size' => 5,
+				'thumbhash' => $mimeType === 'image/jpeg' ? '4/cZB5o4aHh/h4eAiId3eIdw' : null,
+				'is_downloadable' => true,
+				'access' => 0,
+				'link_id' => null,
+				'user_id' => 99,
 			]),
-			'files.test/api/v1/upload/save' => Http::response(['id' => (string) Str::uuid(), 'link' => 'AbCd']),
+			'files.test/api/v1/upload/save' => Http::response([
+				'id' => (string) Str::uuid(),
+				'link' => 'AbCd',
+				'link_route' => 'https://files.test/AbCd',
+			]),
 			'files.test/api/v1/files/*' => Http::response(['id' => 'deleted']),
 		]);
 	}
@@ -90,7 +103,16 @@ class Post extends Model
 {
 	use HasArtaFiles;
 
+	public const FILE_GALLERY = 1;
+	public const FILE_AVATAR = 2;
+	public const FILE_DOCS = 3;
+
 	public $timestamps = false;
 
 	protected $guarded = [];
+
+	public function gallery(): MorphOne
+	{
+		return $this->artaFileOne(self::FILE_GALLERY);
+	}
 }

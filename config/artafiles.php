@@ -8,13 +8,18 @@ return [
 	// Путь, по которому Files отдаёт файл: {url}/{download_path}/{id}.{расширение}.
 	'download_path' => env('ARTAFILES_DOWNLOAD_PATH', 'download'),
 
-	// Сервисный ключ (sk_…) со страницы «API-ключи» в Files, только для сервера. Ключ действует от имени
-	// своего владельца: все файлы сайта лежат в его хранилище и занимают его квоту. Ключу нужны маршруты
+	// Сервисный ключ (sk_…), только для сервера. Для сайта компании — ключ API-клиента (выдаёт администратор
+	// Files в /admin/clients): файлы сайта лежат в хранилище клиента и занимают его квоту. Ключ со страницы
+	// «API-ключи» пользователя тоже подходит и действует от имени этого пользователя. Ключу нужны маршруты
 	// «Загрузка файлов» (POST api/v1/upload), «Создание ссылки» (POST api/v1/upload/save)
 	// и «Удаление файла» (DELETE api/v1/files/{file_id}).
 	'service_key' => env('ARTAFILES_SERVICE_KEY'),
 
 	'timeout' => (int) env('ARTAFILES_TIMEOUT', 120),
+	'connect_timeout' => (int) env('ARTAFILES_CONNECT_TIMEOUT', 10),
+
+	// Паузы перед повторами загрузки при сетевой ошибке, мс: сколько пауз, столько повторов.
+	'retry_delays' => [1000, 3000],
 
 	// Файлы до этого размера уходят одним multipart-запросом, крупнее — чанками.
 	// Не больше FILE_MAX_MULTIPART_SIZE на стороне Files (по умолчанию 50 МБ).
@@ -29,6 +34,10 @@ return [
 	'table' => 'arta_files',
 	'model' => \Artaskynet\Files\Models\ArtaFile::class,
 
+	// Для миграции: [алиас модели => [старое имя => int-константа модели]].
+	// Ключ '' соответствует файлам без привязки к модели.
+	'legacy_collections' => [],
+
 	// Удалять файл в Files, когда удаляется запись о нём (задачей в очереди после коммита).
 	'delete_remote' => env('ARTAFILES_DELETE_REMOTE', true),
 	'queue' => env('ARTAFILES_QUEUE'),
@@ -37,7 +46,10 @@ return [
 	'routes' => [
 		'enabled' => true,
 		'prefix' => 'api/v1/artafiles',
-		'middleware' => ['api', 'auth:sanctum'],
+		'middleware' => ['api', 'auth:sanctum', 'throttle:artafiles'],
+		// Лимит запросов к маршрутам пакета в минуту на пользователя (лимитер artafiles).
+		// Если приложение определит свой RateLimiter::for('artafiles'), используется он.
+		'per_minute' => (int) env('ARTAFILES_RATE_LIMIT', 60),
 	],
 
 	// Правила для файла, загружаемого через маршрут пакета.

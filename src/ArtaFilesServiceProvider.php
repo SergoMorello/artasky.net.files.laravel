@@ -3,9 +3,10 @@
 namespace Artaskynet\Files;
 
 use Artaskynet\Files\Console\PruneArtaFiles;
-use Artaskynet\Files\Http\ArtaFileController;
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
-use Illuminate\Support\Facades\Route;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
 class ArtaFilesServiceProvider extends ServiceProvider
@@ -38,19 +39,22 @@ class ArtaFilesServiceProvider extends ServiceProvider
 
 		if (config('artafiles.prune.enabled', true)) {
 			$this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-				$schedule->command('artafiles:prune')->hourly()->withoutOverlapping();
+				// onOneServer: при нескольких серверах с планировщиком очистка идёт на одном
+				// (нужен общий кеш с атомарными блокировками: redis, database, memcached).
+				$schedule->command('artafiles:prune')->hourly()->withoutOverlapping()->onOneServer();
 			});
 		}
 
 		if (config('artafiles.routes.enabled', true)) {
-			Route::middleware(config('artafiles.routes.middleware', ['api', 'auth:sanctum']))
-				->prefix(config('artafiles.routes.prefix', 'api/v1/artafiles'))
-				->name('artafiles.')
-				->group(function () {
-					Route::post('/upload', [ArtaFileController::class, 'upload'])->name('upload');
-					Route::delete('/{id}', [ArtaFileController::class, 'destroy'])->whereUuid('id')->name('destroy');
-					Route::get('/{type}/{id}', [ArtaFileController::class, 'index'])->name('index');
-				});
+			// Лимитер приложения с тем же именем, объявленный в его провайдере, имеет приоритет.
+			$this->app->booted(function () {
+				if (RateLimiter::limiter('artafiles') === null) {
+					RateLimiter::for('artafiles', fn (Request $request) => Limit::perMinute((int) config('artafiles.routes.per_minute', 60))
+						->by($request->user()?->getAuthIdentifier() ?: $request->ip()));
+				}
+			});
+
+			$this->loadRoutesFrom(__DIR__.'/../routes/artafiles.php');
 		}
 	}
 }

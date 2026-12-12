@@ -7,11 +7,12 @@ use Artaskynet\Files\Models\ArtaFile;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
+use InvalidArgumentException;
 use Symfony\Component\Mime\MimeTypes;
 use Throwable;
 
 /**
- * Загрузка файла в ARTA SKYnet Files и запись о нём (id и расширение) в arta_files.
+ * Загрузка файла в ARTA SKYnet Files и сохранение его метаданных в arta_files.
  */
 class ArtaFiles
 {
@@ -21,18 +22,23 @@ class ArtaFiles
 
 	/**
 	 * @param  UploadedFile|string  $file  загруженный файл или путь на диске
-	 * @param  array{name?: string, mime_type?: string|null, access?: int, collection?: string, sort?: int, user_id?: int|string|null, fileable?: Model|null}  $options
+	 * @param  array{name?: string, mime_type?: string|null, access?: int, collection?: int, sort?: int, user_id?: int|string|null, fileable?: Model|null}  $options
 	 */
 	public function upload(UploadedFile|string $file, array $options = []): ArtaFile
 	{
+		$collection = $options['collection'] ?? ArtaFile::DEFAULT_COLLECTION;
+		if (! is_int($collection)) {
+			throw new InvalidArgumentException('The file collection must be an integer.');
+		}
+
 		[$path, $name, $mimeType] = $this->describe($file, $options);
 
 		$remote = $this->client->upload($path, $name, $mimeType);
 		// Без ссылки Files удалит файл через сутки и не отдаст его по id.
-		$this->client->createLink([$remote['id']], $name, (int) ($options['access'] ?? config('artafiles.access', 0)));
+		$link = $this->client->createLink([$remote['id']], $name, (int) ($options['access'] ?? config('artafiles.access', 0)));
 
 		try {
-			return $this->store($remote, $name, $mimeType, $options);
+			return $this->store($remote, $link, $name, $mimeType, $collection, $options);
 		} catch (Throwable $e) {
 			// Запись не сохранилась: не оставляем в Files файл, на который никто не ссылается.
 			rescue(fn () => $this->client->deleteFile($remote['id']), report: false);
@@ -41,15 +47,26 @@ class ArtaFiles
 		}
 	}
 
-	private function store(array $remote, string $name, ?string $mimeType, array $options): ArtaFile
+	private function store(array $remote, array $link, string $name, ?string $mimeType, int $collection, array $options): ArtaFile
 	{
 		$model = static::model();
+		$name = $remote['name'] ?? $name;
+		$mimeType = $remote['mime_type'] ?? $mimeType;
 
 		/** @var ArtaFile $record */
 		$record = new $model([
 			'id' => $remote['id'],
-			'extension' => static::extension($remote['name'] ?? $name, $remote['mime_type'] ?? $mimeType),
-			'collection' => $options['collection'] ?? 'default',
+			'extension' => static::extension($name, $mimeType),
+			'name' => $name,
+			'mime_type' => $mimeType,
+			'size' => $remote['size'] ?? null,
+			'thumbhash' => $remote['thumbhash'] ?? null,
+			'downloads_count' => $remote['downloads_count'] ?? 0,
+			'is_downloadable' => $remote['is_downloadable'] ?? true,
+			'access' => $remote['access'] ?? 0,
+			'link_id' => $link['id'] ?? null,
+			'link_route' => $link['link_route'] ?? null,
+			'collection' => $collection,
 			'sort' => (int) ($options['sort'] ?? 0),
 			'user_id' => array_key_exists('user_id', $options) ? $options['user_id'] : Auth::id(),
 		]);

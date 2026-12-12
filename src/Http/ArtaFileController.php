@@ -11,7 +11,9 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Validator;
 
 class ArtaFileController extends Controller
 {
@@ -43,7 +45,7 @@ class ArtaFileController extends Controller
 	}
 
 	/**
-	 * Файлы модели: GET {prefix}/{type}/{id}?collection=avatar. type — алиас из morph map.
+	 * Файлы модели: GET {prefix}/{type}/{id}?collection=1. type — алиас из morph map.
 	 * Доступ — по политике модели (view); без политики Gate отказывает.
 	 */
 	public function index(Request $request, string $type, string $id)
@@ -52,10 +54,10 @@ class ArtaFileController extends Controller
 
 		Gate::authorize('view', $model);
 
-		$collection = $request->query('collection');
+		$params = Validator::make($request->query(), ['collection' => 'sometimes|required|integer'])->validate();
 
-		return is_string($collection) && $collection !== ''
-			? $model->artaFilesIn($collection)->get()
+		return isset($params['collection'])
+			? $model->artaFilesIn((int) $params['collection'])->get()
 			: $model->artaFiles()->get();
 	}
 
@@ -66,19 +68,21 @@ class ArtaFileController extends Controller
 	public function destroy(string $id): ArtaFile
 	{
 		$model = ArtaFiles::model();
-		/** @var ArtaFile $file */
-		$file = $model::query()->find($id) ?? abort(404, 'file_not_found');
+		return DB::transaction(function () use ($model, $id) {
+			/** @var ArtaFile $file */
+			$file = $model::query()->lockForUpdate()->find($id) ?? abort(404, 'file_not_found');
 
-		if ($file->isAttached()) {
-			$fileable = $file->fileable ?? abort(404, 'file_not_found');
-			Gate::authorize('update', $fileable);
-		} elseif ($file->user_id === null || (string) $file->user_id !== (string) Auth::id()) {
-			abort(403, 'forbidden');
-		}
+			if ($file->isAttached()) {
+				$fileable = $file->fileable ?? abort(404, 'file_not_found');
+				Gate::authorize('update', $fileable);
+			} elseif ($file->user_id === null || (string) $file->user_id !== (string) Auth::id()) {
+				abort(403, 'forbidden');
+			}
 
-		$file->delete();
+			$file->delete();
 
-		return $file;
+			return $file;
+		});
 	}
 
 	private function resolveFileable(string $type, string $id): Model

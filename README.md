@@ -5,10 +5,10 @@ Upload files to [ARTA SKYnet Files](https://files.artasky.net) from a Laravel ba
 The package:
 
 - uploads a file to Files with the site's service key: up to 50 MB in one multipart request, larger files in chunks;
-- creates a share link for every uploaded file in Files (Files deletes files without a link after a day and serves a file
-  only through an active link); the site does not store the link;
-- stores only the Files file id (as the record's primary key) and its extension in its own `arta_files` table;
-- attaches records to any model through the `HasArtaFiles` trait, in named collections (`avatar`, `gallery`, …);
+- creates a share link for every uploaded file in Files (Files deletes files without a link after two hours and serves a file
+  only through an active link);
+- stores the Files UUID, extension and upload metadata in its own `arta_files` table, including the share link ID and URL;
+- attaches records to any model through the `HasArtaFiles` trait, in integer collections defined by model constants (`avatar`, `gallery`, …);
 - serializes each record with `url`, built from the Files address, the download path, the id and the extension:
   `https://files.artasky.net/download/{id}.{extension}`;
 - registers routes to upload through the backend, list a model's files and delete a file;
@@ -20,8 +20,9 @@ The package:
 
 - PHP 8.1+, Laravel 10–12
 - A queue worker (remote deletion runs as a job)
-- A service key from the **API keys** page in Files. The key acts as its owner: all files of the site are stored
-  in that account and count against its plan. Give the key these routes:
+- A service key. For a company site, ask a Files admin for an **API client** (`/admin/clients`) and a key issued to
+  it: the site's files then belong to the client and count against the client's plan, not a person's account.
+  A key from a user's **API keys** page also works and acts as that user. Give the key these routes:
   - `POST api/v1/upload` (upload files)
   - `POST api/v1/upload/save` (create a link)
   - `DELETE api/v1/files/{file_id}` (delete a file)
@@ -44,12 +45,19 @@ ARTAFILES_SERVICE_KEY=sk_...
 | `ARTAFILES_DOWNLOAD_PATH`   | `download`                  | Path Files serves a file at: `{url}/{path}/{id}.{extension}`.   |
 | `ARTAFILES_SERVICE_KEY`     | —                           | Service key (`sk_…`). **Server-side only.**                     |
 | `ARTAFILES_TIMEOUT`         | `120`                       | Request timeout, seconds.                                       |
+| `ARTAFILES_CONNECT_TIMEOUT` | `10`                        | Connection timeout, seconds.                                    |
 | `ARTAFILES_MULTIPART_LIMIT` | 50 MB                       | Files up to this size go in one request; keep ≤ Files' `FILE_MAX_MULTIPART_SIZE`. |
 | `ARTAFILES_CHUNK_SIZE`      | 10 MB                       | Chunk size for larger files.                                    |
 | `ARTAFILES_ACCESS`          | `0`                         | `0` — anyone with the link may download, `1` — signed-in Files users only. |
 | `ARTAFILES_DELETE_REMOTE`   | `true`                      | Delete the file in Files when its record is deleted.            |
 | `ARTAFILES_QUEUE`           | default queue               | Queue for the deletion job.                                     |
 | `ARTAFILES_MAX_KB`          | 102400                      | Max size for the upload route, KB.                              |
+| `ARTAFILES_RATE_LIMIT`      | `60`                        | Requests per minute per user to the package routes.             |
+
+On a network error an upload is retried after the pauses in `retry_delays` (1 s, 3 s). Files appends each
+chunk to the upload, so a chunk after the first is retried only when the request never reached Files
+(DNS, connection or connect-timeout errors). Without `ARTAFILES_SERVICE_KEY` every call throws
+`ArtaFilesException('service_key_missing')` before sending anything.
 
 Publish the config to change routes, middleware, table, model or validation:
 
@@ -66,37 +74,48 @@ class Post extends Model
 {
     use HasArtaFiles;
 
+    public const FILE_GALLERY = 1;
+    public const FILE_DOCUMENTS = 2;
+    public const FILE_COVER = 3;
+
     // Optional: one file of a collection as a relation, for eager loading.
     public function cover(): MorphOne
     {
-        return $this->artaFileOne('cover');
+        return $this->artaFileOne(self::FILE_COVER);
     }
 }
 ```
 
+Files are ordered by `sort`, then by id, so `artaFile()` and `artaFileOne()` return the same first file.
+On PostgreSQL `artaFileOne()` is a plain ordered relation (there is no `MIN()` for `uuid`), so eager loading
+reads the whole collection of each model.
+
 With `Relation::enforceMorphMap()` the model must be in the morph map.
+Define collection constants on each model. Values are local to that model.
+The default collection is `0` when the argument is omitted.
 
 ```php
 // Upload from the backend and attach.
-$post->addArtaFile($request->file('photo'), 'gallery');
-$post->addArtaFile(storage_path('app/report.pdf'), 'documents', ['name' => 'Отчёт.pdf']);
+$post->addArtaFile($request->file('photo'), Post::FILE_GALLERY);
+$post->addArtaFile(storage_path('app/report.pdf'), Post::FILE_DOCUMENTS, ['name' => 'Отчёт.pdf']);
 
 // Attach files uploaded earlier through the package route (ids from the request).
 // Only unattached files uploaded by the current user are taken.
-$post->attachArtaFiles($request->input('files', []), 'gallery');
+$post->attachArtaFiles($request->input('files', []), Post::FILE_GALLERY);
 
 // Keep exactly these files, in this order; the rest are deleted (in Files too).
-$post->syncArtaFiles($request->input('files', []), 'gallery');
+$post->syncArtaFiles($request->input('files', []), Post::FILE_GALLERY);
 
 // One file per collection: replaces the previous one, null clears it.
-$user->setArtaFile($request->input('avatar_id'), 'avatar');
+$post->setArtaFile($request->input('cover_id'), Post::FILE_COVER);
 
-$post->artaFiles;                     // all files
-$post->artaFilesIn('gallery')->get(); // one collection
-$post->artaFile('cover');             // first file of a collection or null
+$post->artaFiles;                         // all files
+$posts = Post::with('artaFiles')->get();  // eager load files for a list of models
+$post->artaFilesIn(Post::FILE_GALLERY)->get(); // one collection
+$post->artaFile(Post::FILE_COVER);             // first file of a collection or null
 $post->detachArtaFile($fileId);       // delete one file (in Files too)
 ArtaFile::urlFor($id, 'jpg');         // address of a file by id and extension
-$post->clearArtaFiles('gallery');
+$post->clearArtaFiles(Post::FILE_GALLERY);
 ```
 
 Each record serializes as:
@@ -105,19 +124,39 @@ Each record serializes as:
 {
   "id": "9b3c0e2a-…",
   "extension": "jpg",
-  "collection": "gallery",
+  "name": "photo.jpg",
+  "mime_type": "image/jpeg",
+  "size": 3145728,
+  "thumbhash": "4/cZB5o4aHh/h4eAiId3eIdw",
+  "downloads_count": 0,
+  "is_downloadable": true,
+  "access": 0,
+  "link_id": "4c44a865-…",
+  "link_route": "https://files.artasky.net/AbCd",
+  "collection": 1,
   "sort": 0,
   "created_at": "…",
   "updated_at": "…",
-  "url": "https://files.artasky.net/download/9b3c0e2a-….jpg"
+  "url": "https://files.artasky.net/download/9b3c0e2a-….jpg",
+  "route": "https://files.artasky.net/download/9b3c0e2a-….jpg",
+  "content_url": "https://files.artasky.net/content/9b3c0e2a-…"
 }
 ```
 
 The extension comes from the file name, or from the MIME type when the name has none.
+Use `$file->contentUrl(320)` for a resized preview when `thumbhash` is present.
+The relation and JSON responses read metadata from the local database. Fields such as `downloads_count`
+and `access` reflect the file at upload time. Files enforces access using both the file and its share link.
+Before upgrading, map any existing collection names in your app's `config/artafiles.php`.
+Use the stored `fileable_type` as the key (a morph-map alias, or the full class name), and `''` for unattached files.
+For example, `'legacy_collections' => ['post' => ['gallery' => Post::FILE_GALLERY]]`.
+The migration converts `default` to `0` and keeps existing integer codes. It reports unmapped names before changing the table.
+Then run `php artisan migrate`. Earlier records keep their download URLs and have `null` for metadata
+that wasn't stored at upload time.
 
 Deleting the model deletes its files, on the site and in Files (for soft-deleting models, on `forceDelete`).
-Files deletes a file together with its link; a file that shares a link with other files is refused (409) and the
-job fails after its retries, leaving the file in place. A file already gone (404) counts as deleted.
+Files removes the file from its link (a folder in Files) and deletes the link with its last file. A file already gone
+(404) counts as deleted.
 
 Without a model, `app(\Artaskynet\Files\ArtaFiles::class)->upload($file, $options)` returns an unattached record.
 Errors from Files are thrown as `ArtaFilesException` with the Files error code as the message
@@ -125,18 +164,49 @@ Errors from Files are thrown as `ArtaFilesException` with the Files error code a
 
 ## Routes
 
-Under `api/v1/artafiles` with the `api` and `auth:sanctum` middleware (configurable):
+Under `api/v1/artafiles` with the `api`, `auth:sanctum` and `throttle:artafiles` middleware (configurable).
+The `artafiles` rate limiter allows `ARTAFILES_RATE_LIMIT` requests a minute per user; define your own
+`RateLimiter::for('artafiles', …)` in a service provider to replace it. A published config from an older
+version keeps its own `routes.middleware`: add `throttle:artafiles` there.
 
 | Method   | Path                         | Description |
 |----------|------------------------------|-------------|
 | `POST`   | `/upload`                    | Multipart field `file` (and optional `name`). Uploads through the backend and returns an unattached record. Send its `id` with the model's form and attach it on the server. |
-| `GET`    | `/{type}/{id}?collection=…`  | Files of a model. `type` is the morph map alias, the model must use `HasArtaFiles`, and the user needs the `view` ability on it (no policy means denied). |
+| `GET`    | `/{type}/{id}?collection=1`  | Files of a model. `type` is the morph map alias, the model must use `HasArtaFiles`, and the user needs the `view` ability on it (no policy means denied). |
 | `DELETE` | `/{id}`                      | Deletes a record: an unattached one by its uploader, an attached one with the `update` ability on its model. |
+
+## Browser upload
+
+Use the npm package [`artaskynet.files`](https://www.npmjs.com/package/artaskynet.files). It talks to the routes above and provides:
+
+- progress and cancelling for each upload;
+- an upload queue with retries and size and type checks;
+- readable error messages;
+- a React hook (`artaskynet.files/react`).
+
+```ts
+import { createArtaFilesClient } from 'artaskynet.files';
+
+const files = createArtaFilesClient();             // or { token }, { uploadUrl: '/images/upload' }, …
+const { id } = await files.upload(file, { onProgress: ({ percent }) => setProgress(percent) });
+```
+
+`browser/upload.ts` in this Composer package is kept for sites that already import it from
+`vendor/artaskynet/files/browser/upload`. New code should use the npm package.
+
+Send the returned `id` in the model's form. In the authorized save action, attach it with
+`attachArtaFiles()` or `setArtaFile()`. A session-authenticated app can point the module
+at its own upload route, pass its CSRF header and use `ArtaFiles::upload()` after applying
+its own file validation.
 
 ## Pruning
 
 Uploads never attached to a model are deleted after `prune.after_hours` (24) by `artafiles:prune`, which the
-package schedules hourly. The Laravel scheduler (`schedule:run`/`schedule:work`) must be running.
+package schedules hourly with `onOneServer()`. The Laravel scheduler (`schedule:run`/`schedule:work`) must be running;
+with several scheduler servers they need a shared cache store with atomic locks (redis, database, memcached).
+
+The deletion job retries network errors, 429 and 5xx answers. Other refusals from Files (403, 409, …) fail it
+at once: they land in `failed_jobs` without retries.
 
 ## Tests
 

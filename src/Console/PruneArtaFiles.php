@@ -4,6 +4,7 @@ namespace Artaskynet\Files\Console;
 
 use Artaskynet\Files\ArtaFiles;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
@@ -19,17 +20,23 @@ class PruneArtaFiles extends Command
 	{
 		$hours = (int) ($this->option('hours') ?? config('artafiles.prune.after_hours', 24));
 		$model = ArtaFiles::model();
+		$cutoff = now()->subHours($hours);
 		$deleted = 0;
 		$failed = 0;
 
 		$model::query()
 			->unattached()
-			->where('created_at', '<', now()->subHours($hours))
-			->chunkById(100, function ($files) use (&$deleted, &$failed) {
+			->where('created_at', '<', $cutoff)
+			->chunkById(100, function ($files) use ($cutoff, &$deleted, &$failed) {
 				foreach ($files as $file) {
 					try {
-						$file->delete();
-						$deleted++;
+						$removed = DB::transaction(fn () => $file->newQuery()
+							->whereKey($file->getKey())
+							->unattached()
+							->where('created_at', '<', $cutoff)
+							->lockForUpdate()
+							->first()?->delete());
+						$deleted += (int) $removed;
 					} catch (Throwable $e) {
 						$failed++;
 						report($e);

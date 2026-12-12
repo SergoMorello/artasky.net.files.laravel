@@ -3,6 +3,7 @@
 namespace Artaskynet\Files\Jobs;
 
 use Artaskynet\Files\ArtaFilesClient;
+use Artaskynet\Files\Exceptions\ArtaFilesException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -28,6 +29,24 @@ class DeleteArtaFile implements ShouldQueue
 
 	public function handle(ArtaFilesClient $client): void
 	{
-		$client->deleteFile($this->fileId);
+		try {
+			$client->deleteFile($this->fileId);
+		} catch (ArtaFilesException $e) {
+			// Отказ Files (нет прав, неверный ключ, файл в ссылке с другими) повтором не исправить.
+			// Повторяются только сетевые ошибки, 429 и 5xx.
+			if ($this->isPermanent($e)) {
+				$this->fail($e);
+
+				return;
+			}
+
+			throw $e;
+		}
+	}
+
+	private function isPermanent(ArtaFilesException $e): bool
+	{
+		return $e->getMessage() === 'service_key_missing'
+			|| ($e->status() >= 400 && $e->status() < 500 && $e->status() !== 429);
 	}
 }

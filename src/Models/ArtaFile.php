@@ -8,18 +8,30 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 
 /**
- * Файл в ARTA SKYnet Files и его привязка к модели сайта. Хранятся только id файла в Files
- * и расширение; адрес строится из них (artafiles.url + artafiles.download_path + id.расширение).
+ * Файл в ARTA SKYnet Files, его метаданные на момент загрузки и привязка к модели сайта.
  *
  * @property string $id UUID файла (File) в Files
  * @property string|null $extension расширение без точки, в нижнем регистре
- * @property string $collection
+ * @property string|null $name
+ * @property string|null $mime_type
+ * @property int|null $size
+ * @property string|null $thumbhash
+ * @property int|null $downloads_count
+ * @property bool|null $is_downloadable
+ * @property int|null $access
+ * @property string|null $link_id
+ * @property string|null $link_route
+ * @property int $collection
  * @property int $sort
  * @property int|string|null $user_id кто загрузил файл
- * @property-read string $url адрес файла в Files
+ * @property-read string $url адрес скачивания
+ * @property-read string $route адрес скачивания
+ * @property-read string $content_url адрес для просмотра
  */
 class ArtaFile extends Model
 {
+	public const DEFAULT_COLLECTION = 0;
+
 	public $incrementing = false;
 
 	protected $keyType = 'string';
@@ -27,6 +39,15 @@ class ArtaFile extends Model
 	protected $fillable = [
 		'id',
 		'extension',
+		'name',
+		'mime_type',
+		'size',
+		'thumbhash',
+		'downloads_count',
+		'is_downloadable',
+		'access',
+		'link_id',
+		'link_route',
 		'collection',
 		'sort',
 		'user_id',
@@ -40,10 +61,17 @@ class ArtaFile extends Model
 
 	protected $appends = [
 		'url',
+		'route',
+		'content_url',
 	];
 
 	protected $casts = [
+		'collection' => 'integer',
 		'sort' => 'integer',
+		'size' => 'integer',
+		'downloads_count' => 'integer',
+		'is_downloadable' => 'boolean',
+		'access' => 'integer',
 	];
 
 	public function getTable(): string
@@ -73,6 +101,22 @@ class ArtaFile extends Model
 		return static::urlFor($this->getKey(), $this->extension);
 	}
 
+	public function getRouteAttribute(): string
+	{
+		return $this->url;
+	}
+
+	public function getContentUrlAttribute(): string
+	{
+		return $this->contentUrl();
+	}
+
+	public function contentUrl(?int $size = null): string
+	{
+		return rtrim((string) config('artafiles.url'), '/').'/content/'.rawurlencode($this->getKey())
+			.($size === null ? '' : '?size='.$size);
+	}
+
 	/**
 	 * Адрес файла в Files по id и расширению.
 	 */
@@ -94,7 +138,7 @@ class ArtaFile extends Model
 		$query->whereNull('fileable_id');
 	}
 
-	public function scopeInCollection(Builder $query, string $collection): void
+	public function scopeInCollection(Builder $query, int $collection): void
 	{
 		$query->where('collection', $collection);
 	}
