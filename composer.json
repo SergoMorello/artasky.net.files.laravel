@@ -1,7 +1,6 @@
 {
     "name": "artaskynet/files",
     "description": "Upload files to ARTA SKYnet Files from a Laravel backend and attach them to any Eloquent model.",
-    "version": "0.1.0",
     "keywords": [
         "files",
         "upload",
