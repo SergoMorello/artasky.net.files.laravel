@@ -21,6 +21,7 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
  * @property int|null $access
  * @property string|null $link_id
  * @property string|null $link_route
+ * @property string|null $group группа файла: его папка в Files (ArtaFileGroup)
  * @property int $collection
  * @property int $sort
  * @property int|string|null $user_id кто загрузил файл
@@ -48,6 +49,7 @@ class ArtaFile extends Model
 		'access',
 		'link_id',
 		'link_route',
+		'group',
 		'collection',
 		'sort',
 		'user_id',
@@ -84,7 +86,8 @@ class ArtaFile extends Model
 		// Запись удалена (вместе с моделью, заменой, sync или prune): файл в Files больше не нужен.
 		static::deleted(function (self $file) {
 			if (config('artafiles.delete_remote', true)) {
-				DeleteArtaFile::dispatch($file->getKey())
+				// Файл группы удаляется из её папки, сама папка остаётся.
+				DeleteArtaFile::dispatch($file->getKey(), $file->group !== null)
 					->onQueue(config('artafiles.queue'))
 					->afterCommit();
 			}

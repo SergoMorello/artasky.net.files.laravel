@@ -18,7 +18,10 @@ class DeleteArtaFile implements ShouldQueue
 
 	public int $tries = 5;
 
-	public function __construct(public readonly string $fileId)
+	/**
+	 * @param  bool  $keepLink  оставить папку, даже если файл был в ней последним (папка группы)
+	 */
+	public function __construct(public readonly string $fileId, public readonly bool $keepLink = false)
 	{
 	}
 
@@ -30,7 +33,7 @@ class DeleteArtaFile implements ShouldQueue
 	public function handle(ArtaFilesClient $client): void
 	{
 		try {
-			$client->deleteFile($this->fileId);
+			$client->deleteFile($this->fileId, $this->keepLink);
 		} catch (ArtaFilesException $e) {
 			// Отказ Files (нет прав, неверный ключ, файл в ссылке с другими) повтором не исправить.
 			// Повторяются только сетевые ошибки, 429 и 5xx.

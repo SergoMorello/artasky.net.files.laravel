@@ -3,6 +3,7 @@
 namespace Artaskynet\Files;
 
 use Artaskynet\Files\Console\PruneArtaFiles;
+use Artaskynet\Files\Console\SyncArtaFileGroups;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Request;
@@ -24,7 +25,7 @@ class ArtaFilesServiceProvider extends ServiceProvider
 		$this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
 		if ($this->app->runningInConsole()) {
-			$this->commands([PruneArtaFiles::class]);
+			$this->commands([PruneArtaFiles::class, SyncArtaFileGroups::class]);
 
 			// php artisan vendor:publish --tag=artafiles-config
 			$this->publishes([
@@ -42,6 +43,12 @@ class ArtaFilesServiceProvider extends ServiceProvider
 				// onOneServer: при нескольких серверах с планировщиком очистка идёт на одном
 				// (нужен общий кеш с атомарными блокировками: redis, database, memcached).
 				$schedule->command('artafiles:prune')->hourly()->withoutOverlapping()->onOneServer();
+			});
+		}
+
+		if (config('artafiles.groups.sync', false)) {
+			$this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+				$schedule->command('artafiles:sync-groups')->dailyAt('04:00')->withoutOverlapping()->onOneServer();
 			});
 		}
 

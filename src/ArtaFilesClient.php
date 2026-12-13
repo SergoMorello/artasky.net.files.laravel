@@ -4,6 +4,7 @@ namespace Artaskynet\Files;
 
 use Artaskynet\Files\Exceptions\ArtaFilesException;
 use Closure;
+use DateTimeInterface;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
@@ -24,9 +25,10 @@ class ArtaFilesClient
 
 	/**
 	 * Загружает файл с диска и возвращает File из Files с его метаданными.
-	 * Файл без ссылки Files удаляет через сутки: после загрузки создайте ссылку через createLink().
+	 * С $folderId файл в том же запросе попадает в эту папку. Без папки Files удаляет файл через 2 часа:
+	 * после загрузки создайте ссылку через createLink().
 	 */
-	public function upload(string $path, string $name, ?string $mimeType = null): array
+	public function upload(string $path, string $name, ?string $mimeType = null, ?string $folderId = null): array
 	{
 		$size = @filesize($path);
 
@@ -35,8 +37,8 @@ class ArtaFilesClient
 		}
 
 		$file = $size <= (int) config('artafiles.multipart_limit')
-			? $this->uploadMultipart($path, $name, $mimeType)
-			: $this->uploadChunked($path, $size, $name, $mimeType);
+			? $this->uploadMultipart($path, $name, $mimeType, $folderId)
+			: $this->uploadChunked($path, $size, $name, $mimeType, $folderId);
 
 		if (! is_string($file['id'] ?? null)) {
 			throw new ArtaFilesException('invalid_upload_response');
@@ -61,27 +63,77 @@ class ArtaFilesClient
 	}
 
 	/**
-	 * Удаляет файл (вместе с его ссылкой, если других файлов в ней нет). Уже удалённый файл не ошибка.
+	 * Создаёт пустую папку для группы файлов. Короткой ссылки и архива у неё нет: файлы отдаются по id.
+	 * Возвращает LinkFile из Files.
 	 */
-	public function deleteFile(string $fileId): void
+	public function createFolder(string $name, int $access): array
 	{
-		$response = $this->request()->delete('/api/v1/files/'.rawurlencode($fileId));
+		$response = $this->request()->post('/api/v1/upload/save', [
+			'name' => mb_substr($name, 0, 255),
+			'access' => $access,
+		]);
+
+		return $this->json($response);
+	}
+
+	/**
+	 * Оставляет в папке только файлы $fileIds, остальные Files удаляет. С $before удаляются только файлы,
+	 * загруженные раньше этого времени. Возвращает id удалённых файлов.
+	 *
+	 * @param  list<string>  $fileIds
+	 * @return list<string>
+	 */
+	public function syncFolder(string $folderId, array $fileIds, ?DateTimeInterface $before = null): array
+	{
+		$response = $this->request()->put('/api/v1/links/'.rawurlencode($folderId).'/files', array_filter([
+			'files' => array_values($fileIds),
+			'before' => $before?->format(DateTimeInterface::ATOM),
+		], fn ($value) => $value !== null));
+
+		return array_values((array) ($this->json($response)['deleted'] ?? []));
+	}
+
+	/**
+	 * Переносит файлы из их папок в папку $folderId. Возвращает id перенесённых: файл не из папки
+	 * (у него своя ссылка) или чужой не переносится.
+	 *
+	 * @param  list<string>  $fileIds
+	 * @return list<string>
+	 */
+	public function moveFiles(string $folderId, array $fileIds): array
+	{
+		$response = $this->request()->post('/api/v1/links/'.rawurlencode($folderId).'/files/move', [
+			'files' => array_values($fileIds),
+			'brief' => true,
+		]);
+
+		return array_values((array) ($this->json($response)['moved'] ?? []));
+	}
+
+	/**
+	 * Удаляет файл. Ссылка или папка, где он лежал, удаляется вместе с последним файлом,
+	 * если не передан $keepLink (папка группы остаётся). Уже удалённый файл не ошибка.
+	 */
+	public function deleteFile(string $fileId, bool $keepLink = false): void
+	{
+		$response = $this->request()->delete('/api/v1/files/'.rawurlencode($fileId), $keepLink ? ['keep_link' => 1] : []);
 
 		if ($response->status() !== 404) {
 			$this->json($response);
 		}
 	}
 
-	private function uploadMultipart(string $path, string $name, ?string $mimeType): array
+	private function uploadMultipart(string $path, string $name, ?string $mimeType, ?string $folderId): array
 	{
-		// Повтор после обрыва в худшем случае оставит в Files файл без ссылки: Files удалит его через сутки.
+		// Повтор после обрыва в худшем случае оставит в Files лишний файл: без папки Files удалит его через 2 часа,
+		// лишний файл в папке группы удалит сверка (artafiles:sync-groups).
 		// Каждая попытка открывает файл заново: прочитанный наполовину поток отправил бы обрезанный файл.
-		$response = $this->send(function () use ($path, $name, $mimeType) {
+		$response = $this->send(function () use ($path, $name, $mimeType, $folderId) {
 			$stream = fopen($path, 'rb') ?: throw new ArtaFilesException('file_not_readable');
 
 			try {
 				return $this->request()
-					->withHeaders($this->fileHeaders($name, $mimeType))
+					->withHeaders($this->fileHeaders($name, $mimeType, $folderId))
 					->attach('file', $stream, $name)
 					->post('/api/v1/upload');
 			} finally {
@@ -94,7 +146,7 @@ class ArtaFilesClient
 		return $this->json($response);
 	}
 
-	private function uploadChunked(string $path, int $size, string $name, ?string $mimeType): array
+	private function uploadChunked(string $path, int $size, string $name, ?string $mimeType, ?string $folderId): array
 	{
 		$chunkSize = max(1, (int) config('artafiles.chunk_size'));
 		$total = (int) ceil($size / $chunkSize);
@@ -110,7 +162,7 @@ class ArtaFilesClient
 					throw new ArtaFilesException('file_read_failed');
 				}
 
-				$headers = $this->fileHeaders($name, $mimeType) + [
+				$headers = $this->fileHeaders($name, $mimeType, $folderId) + [
 					'X-Chunk-Total' => (string) $total,
 					'X-Chunk-Index' => (string) $index,
 				];
@@ -183,11 +235,14 @@ class ArtaFilesClient
 			|| ($errno === 28 && preg_match('/(Connection|Resolving) timed out/i', $previous->getMessage()) === 1);
 	}
 
-	private function fileHeaders(string $name, ?string $mimeType): array
+	private function fileHeaders(string $name, ?string $mimeType, ?string $folderId): array
 	{
 		return array_filter([
 			'x-name' => rawurlencode($name),
 			'x-ext' => $mimeType,
+			// Файл сразу ложится в папку группы, без отдельного запроса.
+			'X-Link-Id' => $folderId,
+			'X-Attach' => $folderId === null ? null : '1',
 		]);
 	}
 

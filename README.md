@@ -5,8 +5,8 @@ Upload files to [ARTA SKYnet Files](https://files.artasky.net) from a Laravel ba
 The package:
 
 - uploads a file to Files with the site's service key: up to 50 MB in one multipart request, larger files in chunks;
-- creates a share link for every uploaded file in Files (Files deletes files without a link after two hours and serves a file
-  only through an active link);
+- creates a share link for every uploaded file in Files (Files deletes files without a link after two hours), or, with a
+  group, puts the file straight into the group's folder in Files in the same request;
 - stores the Files UUID, extension and upload metadata in its own `arta_files` table, including the share link ID and URL;
 - attaches records to any model through the `HasArtaFiles` trait, in integer collections defined by model constants (`avatar`, `gallery`, …);
 - serializes each record with `url`, built from the Files address, the download path, the id and the extension:
@@ -14,7 +14,8 @@ The package:
 - registers routes to upload through the backend, list a model's files and delete a file;
 - deletes the file in Files when its record is deleted — with the model, on replace/sync or by pruning
   (queued job, after commit);
-- prunes uploads never attached to a model.
+- prunes uploads never attached to a model;
+- reconciles each group's folder in Files with `arta_files` on request (`artafiles:sync-groups`).
 
 ## Requirements
 
@@ -26,6 +27,8 @@ The package:
   - `POST api/v1/upload` (upload files)
   - `POST api/v1/upload/save` (create a link)
   - `DELETE api/v1/files/{file_id}` (delete a file)
+  - `PUT api/v1/links/{link_id}/files` (reconcile a folder's files), only for `artafiles:sync-groups`
+  - `POST api/v1/links/{link_id}/files/move` (move files between folders), only for `moveToGroup()`
 
 ## Installation
 
@@ -53,6 +56,7 @@ ARTAFILES_SERVICE_KEY=sk_...
 | `ARTAFILES_QUEUE`           | default queue               | Queue for the deletion job.                                     |
 | `ARTAFILES_MAX_KB`          | 102400                      | Max size for the upload route, KB.                              |
 | `ARTAFILES_RATE_LIMIT`      | `60`                        | Requests per minute per user to the package routes.             |
+| `ARTAFILES_SYNC_GROUPS`     | `false`                     | Schedule `artafiles:sync-groups` daily.                         |
 
 On a network error an upload is retried after the pauses in `retry_delays` (1 s, 3 s). Files appends each
 chunk to the upload, so a chunk after the first is retried only when the request never reached Files
@@ -161,6 +165,42 @@ Files removes the file from its link (a folder in Files) and deletes the link wi
 Without a model, `app(\Artaskynet\Files\ArtaFiles::class)->upload($file, $options)` returns an unattached record.
 Errors from Files are thrown as `ArtaFilesException` with the Files error code as the message
 (`storage_limit_exceeded`, `file_is_big`, `user_plan_not_found`, …) and `status()`.
+
+## Groups
+
+A group is a folder in Files for a set of the site's files (`posts`, `avatars`, …): one upload request per file
+instead of an upload plus a share link, and no share link per file. The package makes the folder on the first upload
+to the group (named after the group, without a short link or an archive, `access` from that upload) and keeps its ID
+in `arta_file_groups`. A folder deleted in Files is made again on the next upload.
+
+The group is given with each upload, in the `group` option; without it the file gets its own share link as before.
+There is no default group.
+
+```php
+app(ArtaFiles::class)->upload($file, ['group' => 'posts']);
+$post->addArtaFile($request->file('photo'), Post::FILE_GALLERY, ['group' => 'posts']);
+$user->setArtaFile($request->file('avatar'), User::FILE_AVATAR, options: ['group' => 'avatars']);
+```
+
+The package route (`POST {prefix}/upload`) uploads without a group. When the model is not known at upload time
+(a browser upload before the form is saved), upload the draft into a drafts group from your own route and move it
+into the model's group once it is saved:
+
+```php
+$draft = app(ArtaFiles::class)->upload($file, ['group' => 'drafts']);
+// …after the record is saved:
+app(ArtaFiles::class)->moveToGroup($user->avatarFile, 'avatars');
+```
+
+`moveToGroup()` moves the file into the group's folder in Files (one request) and updates `group` and `link_id`;
+a file without a group has its own link and cannot be moved (`file_not_in_group`). A group's file keeps its group (`group`, `link_id`) when
+attached to a model. Deleting its record deletes the file from the folder and keeps the folder (`keep_link`).
+
+`php artisan artafiles:sync-groups [group…] [--minutes=60]` sends each group's IDs from `arta_files` to Files, which
+deletes the folder's files missing from the list (records deleted without model events, failed remote deletions).
+Files uploaded in the last `--minutes` are kept, since their record may not be saved yet. `ARTAFILES_SYNC_GROUPS=true`
+schedules it daily at 04:00. Turn it on only where `arta_files` is complete: a site with an empty or another database
+and the same key would delete the groups' files.
 
 ## Routes
 

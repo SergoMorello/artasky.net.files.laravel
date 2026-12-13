@@ -196,12 +196,13 @@ trait HasArtaFiles
 	 * или id ранее загруженной записи arta_files (не путь на диске: строка всегда считается id,
 	 * поэтому значение из запроса безопасно); null очищает коллекцию. Если id не найден
 	 * среди своих непривязанных файлов, коллекция не меняется и возвращается null.
+	 * $options — опции загрузки для UploadedFile (`group`, `name`, `access`, …), как у addArtaFile().
 	 */
-	public function setArtaFile(UploadedFile|string|ArtaFile|null $file, int $collection = ArtaFile::DEFAULT_COLLECTION, int|string|null $uploadedBy = null): ?ArtaFile
+	public function setArtaFile(UploadedFile|string|ArtaFile|null $file, int $collection = ArtaFile::DEFAULT_COLLECTION, int|string|null $uploadedBy = null, array $options = []): ?ArtaFile
 	{
 		// Загрузка в Files — до транзакции: HTTP-запрос не держит блокировки.
 		if ($file instanceof UploadedFile) {
-			$file = $this->addArtaFile($file, $collection);
+			$file = $this->addArtaFile($file, $collection, $options);
 		}
 
 		return DB::transaction(function () use ($file, $collection, $uploadedBy) {
