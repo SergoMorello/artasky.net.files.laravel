@@ -8,6 +8,7 @@ use Artaskynet\Files\Models\ArtaFile;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 
@@ -81,9 +82,13 @@ class ArtaFilesSettingsTest extends TestCase
 		Cache::forever(ArtaFilesSettings::CACHE_KEY, ['settings' => self::SETTINGS, 'fetched_at' => time()]);
 		Http::fake(['files.test/api/v1/config' => Http::response(['message' => 'service_key_route_forbidden'], 403)]);
 
+		Log::spy();
+
 		$this->artisan('artafiles:settings')
 			->expectsOutputToContain('«Настройки Files»')
 			->assertFailed();
+
+		Log::shouldHaveReceived('warning')->withArgs(fn (string $message) => str_contains($message, '«Настройки Files»'));
 
 		$this->assertNull(Cache::get(ArtaFilesSettings::CACHE_KEY));
 		$id = (string) Str::uuid();

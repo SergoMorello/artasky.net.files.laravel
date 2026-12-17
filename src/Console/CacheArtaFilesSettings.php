@@ -6,6 +6,7 @@ use Artaskynet\Files\ArtaFilesSettings;
 use Artaskynet\Files\Exceptions\ArtaFilesException;
 use Illuminate\Console\Command;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Сбрасывает настройки Files в кеше сайта и запрашивает их заново по сервисному ключу. Запускается
@@ -26,7 +27,11 @@ class CacheArtaFilesSettings extends Command
 				// Без настроек адреса строятся из ARTAFILES_URL: Files отдаёт файлы и по ним.
 				$settings->forget();
 			}
-			$this->components->error('Настройки Files не получены: '.$this->reason($e));
+			$message = 'Настройки Files не получены: '.$this->reason($e);
+			$this->components->error($message);
+			// `php artisan optimize` запускает команду молча и в Laravel 12 показывает DONE и при ошибке:
+			// причина остаётся в логе сайта.
+			Log::warning('artafiles:settings: '.$message);
 
 			return self::FAILURE;
 		}
