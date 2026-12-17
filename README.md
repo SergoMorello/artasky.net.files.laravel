@@ -9,8 +9,11 @@ The package:
   group, puts the file straight into the group's folder in Files in the same request;
 - stores the Files UUID, extension and upload metadata in its own `arta_files` table, including the share link ID and URL;
 - attaches records to any model through the `HasArtaFiles` trait, in integer collections defined by model constants (`avatar`, `gallery`, …);
-- serializes each record with `url`, built from the Files address, the download path, the id and the extension:
-  `https://files.artasky.net/download/{id}.{extension}`;
+- serializes each record with `url` and `content_url`, built from the addresses Files gives in its settings
+  (for example a separate content host, `https://content.artasky.net/download/{id}.{extension}`), or from
+  `ARTAFILES_URL` until it has them: `https://files.artasky.net/download/{id}.{extension}`;
+- keeps Files' settings (addresses, upload limits, the key owner's plan and settings) in the site's cache and fetches
+  them again on `php artisan optimize` (see [Files settings](#files-settings));
 - registers routes to upload through the backend, list a model's files and delete a file;
 - deletes the file in Files when its record is deleted — with the model, on replace/sync or by pruning
   (queued job, after commit);
@@ -19,11 +22,12 @@ The package:
 
 ## Requirements
 
-- PHP 8.1+, Laravel 10–12
+- PHP 8.2+, Laravel 11.27–12
 - A queue worker (remote deletion runs as a job)
 - A service key. For a company site, ask a Files admin for an **API client** (`/admin/clients`) and a key issued to
   it: the site's files then belong to the client and count against the client's plan, not a person's account.
   A key from a user's **API keys** page also works and acts as that user. Give the key these routes:
+  - `GET api/v1/config` (Files settings: file addresses, upload limits, the owner's settings)
   - `POST api/v1/upload` (upload files)
   - `POST api/v1/upload/save` (create a link)
   - `DELETE api/v1/files/{file_id}` (delete a file)
@@ -45,7 +49,7 @@ ARTAFILES_SERVICE_KEY=sk_...
 | Variable                    | Default                     | Description                                                     |
 |-----------------------------|-----------------------------|-----------------------------------------------------------------|
 | `ARTAFILES_URL`             | `https://files.artasky.net` | Files base URL.                                                 |
-| `ARTAFILES_DOWNLOAD_PATH`   | `download`                  | Path Files serves a file at: `{url}/{path}/{id}.{extension}`.   |
+| `ARTAFILES_DOWNLOAD_PATH`   | `download`                  | What `url` is: `download` — the download address, `content` — the address that opens the file. Any other path: `{url}/{path}/{id}.{extension}`. |
 | `ARTAFILES_SERVICE_KEY`     | —                           | Service key (`sk_…`). **Server-side only.**                     |
 | `ARTAFILES_TIMEOUT`         | `120`                       | Request timeout, seconds.                                       |
 | `ARTAFILES_CONNECT_TIMEOUT` | `10`                        | Connection timeout, seconds.                                    |
@@ -57,6 +61,8 @@ ARTAFILES_SERVICE_KEY=sk_...
 | `ARTAFILES_MAX_KB`          | 102400                      | Max size for the upload route, KB.                              |
 | `ARTAFILES_RATE_LIMIT`      | `60`                        | Requests per minute per user to the package routes.             |
 | `ARTAFILES_SYNC_GROUPS`     | `false`                     | Schedule `artafiles:sync-groups` daily.                         |
+| `ARTAFILES_SETTINGS_STORE`  | default store               | Cache store for Files settings; shared (redis, database) with several servers. |
+| `ARTAFILES_SETTINGS_SCHEDULE` | `true`                    | Fetch Files settings hourly (`artafiles:settings --keep`).      |
 
 On a network error an upload is retried after the pauses in `retry_delays` (1 s, 3 s). Files appends each
 chunk to the upload, so a chunk after the first is retried only when the request never reached Files
@@ -238,6 +244,32 @@ Send the returned `id` in the model's form. In the authorized save action, attac
 `attachArtaFiles()` or `setArtaFile()`. A session-authenticated app can point the module
 at its own upload route, pass its CSRF header and use `ArtaFiles::upload()` after applying
 its own file validation.
+
+## Files settings
+
+Files tells each key its settings at `GET api/v1/config`: where files are served (`urls.file`, `urls.preview`,
+`urls.download`, which may be a separate content host), upload limits and, under `owner`, the plan and settings of the
+key's owner. The package keeps them in the site's cache and never asks Files while serving a page:
+
+- `php artisan optimize` runs `artafiles:settings`: it drops the cached settings and fetches them with the service key.
+  If Files does not answer or the key lacks the route, the cache stays empty and the command reports why;
+- `php artisan optimize:clear` runs `artafiles:settings-clear`;
+- the scheduler runs `artafiles:settings --keep` hourly: a failed fetch keeps the settings already cached.
+
+Until settings are cached, addresses are built from `ARTAFILES_URL` as before; Files keeps serving those paths.
+Uploads go in one request only up to the smaller of `ARTAFILES_MULTIPART_LIMIT` and Files' `upload.max_multipart_size`,
+and chunks are never larger than Files takes.
+
+Read a setting in the app:
+
+```php
+use Artaskynet\Files\ArtaFilesSettings;
+
+$settings = app(ArtaFilesSettings::class);
+$settings->get('owner.plan.storage_limit');    // null until fetched
+$settings->get('previews.image_sizes', []);
+$settings->fileUrl($id, size: 512);             // preview address
+```
 
 ## Pruning
 

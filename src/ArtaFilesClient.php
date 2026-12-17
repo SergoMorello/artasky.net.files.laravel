@@ -36,7 +36,7 @@ class ArtaFilesClient
 			throw new ArtaFilesException('file_not_readable');
 		}
 
-		$file = $size <= (int) config('artafiles.multipart_limit')
+		$file = $size <= $this->settings()->multipartLimit()
 			? $this->uploadMultipart($path, $name, $mimeType, $folderId)
 			: $this->uploadChunked($path, $size, $name, $mimeType, $folderId);
 
@@ -123,6 +123,21 @@ class ArtaFilesClient
 		}
 	}
 
+	/**
+	 * Настройки Files для этого ключа (GET /api/v1/config): адреса, лимиты, настройки владельца.
+	 * Ключу нужен маршрут «Настройки Files». Запрос только читает, поэтому повторяется при любой сетевой ошибке.
+	 */
+	public function fetchSettings(): array
+	{
+		return $this->json($this->send(
+			fn () => $this->request()
+				->connectTimeout((int) config('artafiles.settings.connect_timeout', 5))
+				->timeout((int) config('artafiles.settings.timeout', 15))
+				->get('/api/v1/config'),
+			fn () => true,
+		));
+	}
+
 	private function uploadMultipart(string $path, string $name, ?string $mimeType, ?string $folderId): array
 	{
 		// Повтор после обрыва в худшем случае оставит в Files лишний файл: без папки Files удалит его через 2 часа,
@@ -148,7 +163,7 @@ class ArtaFilesClient
 
 	private function uploadChunked(string $path, int $size, string $name, ?string $mimeType, ?string $folderId): array
 	{
-		$chunkSize = max(1, (int) config('artafiles.chunk_size'));
+		$chunkSize = $this->settings()->chunkSize();
 		$total = (int) ceil($size / $chunkSize);
 		$remoteId = null;
 		$stream = fopen($path, 'rb');
@@ -259,6 +274,12 @@ class ArtaFilesClient
 		}
 
 		return $data;
+	}
+
+	/** Лимиты из настроек Files. Берутся при каждой загрузке: настройки scoped, а клиент — singleton. */
+	private function settings(): ArtaFilesSettings
+	{
+		return app(ArtaFilesSettings::class);
 	}
 
 	private function baseUrl(): string

@@ -2,6 +2,8 @@
 
 namespace Artaskynet\Files;
 
+use Artaskynet\Files\Console\CacheArtaFilesSettings;
+use Artaskynet\Files\Console\ClearArtaFilesSettings;
 use Artaskynet\Files\Console\PruneArtaFiles;
 use Artaskynet\Files\Console\SyncArtaFileGroups;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -18,6 +20,8 @@ class ArtaFilesServiceProvider extends ServiceProvider
 
 		$this->app->singleton(ArtaFilesClient::class);
 		$this->app->singleton(ArtaFiles::class);
+		// Scoped: Octane и воркер очереди создают его заново на запрос и задачу, и настройки читаются из кеша свежими.
+		$this->app->scoped(ArtaFilesSettings::class);
 	}
 
 	public function boot(): void
@@ -25,7 +29,15 @@ class ArtaFilesServiceProvider extends ServiceProvider
 		$this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
 		if ($this->app->runningInConsole()) {
-			$this->commands([PruneArtaFiles::class, SyncArtaFileGroups::class]);
+			$this->commands([
+				PruneArtaFiles::class,
+				SyncArtaFileGroups::class,
+				CacheArtaFilesSettings::class,
+				ClearArtaFilesSettings::class,
+			]);
+
+			// php artisan optimize получает настройки Files заново, optimize:clear убирает их из кеша.
+			$this->optimizes(optimize: 'artafiles:settings', clear: 'artafiles:settings-clear', key: 'artafiles-settings');
 
 			// php artisan vendor:publish --tag=artafiles-config
 			$this->publishes([
@@ -43,6 +55,13 @@ class ArtaFilesServiceProvider extends ServiceProvider
 				// onOneServer: при нескольких серверах с планировщиком очистка идёт на одном
 				// (нужен общий кеш с атомарными блокировками: redis, database, memcached).
 				$schedule->command('artafiles:prune')->hourly()->withoutOverlapping()->onOneServer();
+			});
+		}
+
+		if (config('artafiles.settings.schedule', true)) {
+			$this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+				// --keep: если Files недоступен, остаются прежние настройки.
+				$schedule->command('artafiles:settings --keep')->hourly()->withoutOverlapping()->onOneServer();
 			});
 		}
 

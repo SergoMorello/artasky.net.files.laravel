@@ -5,8 +5,20 @@ return [
 	// Адрес ARTA SKYnet Files.
 	'url' => env('ARTAFILES_URL', 'https://files.artasky.net'),
 
-	// Путь, по которому Files отдаёт файл: {url}/{download_path}/{id}.{расширение}.
+	// Что пакет отдаёт как `url` файла: download — скачивание, content — просмотр. Адреса берутся из настроек
+	// Files (см. settings), пока их нет — {url}/{download_path}/{id}.{расширение}.
 	'download_path' => env('ARTAFILES_DOWNLOAD_PATH', 'download'),
+
+	// Настройки Files (GET /api/v1/config): адреса файлов (в т. ч. отдельный домен контента), лимиты загрузки,
+	// настройки владельца ключа. Ключу нужен маршрут «Настройки Files». Пакет держит их в кеше сайта и запрашивает
+	// командой artafiles:settings: её запускает `php artisan optimize` и расписание (каждый час, если schedule).
+	'settings' => [
+		// Хранилище кеша; null — по умолчанию. При нескольких серверах — общее (redis, database).
+		'store' => env('ARTAFILES_SETTINGS_STORE'),
+		'schedule' => (bool) env('ARTAFILES_SETTINGS_SCHEDULE', true),
+		'connect_timeout' => 5,
+		'timeout' => 15,
+	],
 
 	// Сервисный ключ (sk_…), только для сервера. Для сайта компании — ключ API-клиента (выдаёт администратор
 	// Files в /admin/clients): файлы сайта лежат в хранилище клиента и занимают его квоту. Ключ со страницы

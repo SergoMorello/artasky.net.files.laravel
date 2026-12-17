@@ -2,6 +2,7 @@
 
 namespace Artaskynet\Files\Models;
 
+use Artaskynet\Files\ArtaFilesSettings;
 use Artaskynet\Files\Jobs\DeleteArtaFile;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -114,10 +115,10 @@ class ArtaFile extends Model
 		return $this->contentUrl();
 	}
 
+	/** Адрес просмотра в Files; с $size — превью картинки. Адреса берутся из настроек Files (ArtaFilesSettings). */
 	public function contentUrl(?int $size = null): string
 	{
-		return rtrim((string) config('artafiles.url'), '/').'/content/'.rawurlencode($this->getKey())
-			.($size === null ? '' : '?size='.$size);
+		return app(ArtaFilesSettings::class)->fileUrl($this->getKey(), size: $size);
 	}
 
 	/**
@@ -125,10 +126,7 @@ class ArtaFile extends Model
 	 */
 	public static function urlFor(string $id, ?string $extension = null): string
 	{
-		return rtrim((string) config('artafiles.url'), '/')
-			.'/'.trim((string) config('artafiles.download_path', 'download'), '/')
-			.'/'.rawurlencode($id)
-			.($extension ? '.'.rawurlencode($extension) : '');
+		return app(ArtaFilesSettings::class)->downloadUrl($id, $extension);
 	}
 
 	public function isAttached(): bool
